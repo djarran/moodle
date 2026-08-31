@@ -16,6 +16,7 @@
 
 namespace core_admin\reportbuilder\local\entities;
 
+use core\task\helper;
 use core_reportbuilder\local\filters\date;
 use core_reportbuilder\local\filters\duration;
 use core_reportbuilder\local\filters\number;
@@ -94,6 +95,15 @@ class task_log extends base {
         global $DB;
 
         $tablealias = $this->get_table_alias('task_log');
+
+        // Task ID column.
+        $columns[] = (new column(
+            'id',
+            new lang_string('taskid', 'admin'),
+            $this->get_entity_name()
+        ))
+            ->set_type(column::TYPE_INTEGER)
+            ->add_field("{$tablealias}.id");
 
         // Name column.
         $columns[] = (new column(
@@ -225,6 +235,16 @@ class task_log extends base {
                 return get_string('success');
             });
 
+        // Custom data column.
+        $columns[] = (new column(
+            'customdata',
+            new lang_string('taskcustomdata', 'admin'),
+            $this->get_entity_name()
+        ))
+            ->set_type(column::TYPE_LONGTEXT)
+            ->add_field("{$tablealias}.customdata")
+            ->add_callback([helper::class, 'format_custom_data']);
+
         return $columns;
     }
 
@@ -235,6 +255,15 @@ class task_log extends base {
      */
     protected function get_available_filters(): array {
         $tablealias = $this->get_table_alias('task_log');
+
+        // Task ID filter.
+        $filters[] = (new filter(
+            number::class,
+            'id',
+            new lang_string('taskid', 'admin'),
+            $this->get_entity_name(),
+            "{$tablealias}.id"
+        ));
 
         // Name filter (Filter by classname).
         $filters[] = (new filter(
@@ -358,6 +387,15 @@ class task_log extends base {
                 self::SUCCESS => get_string('success'),
                 self::FAILED => get_string('task_result:failed', 'admin'),
             ]);
+
+        // Custom data filter.
+        $filters[] = (new filter(
+            text::class,
+            'customdata',
+            new lang_string('taskcustomdata', 'admin'),
+            $this->get_entity_name(),
+            "{$tablealias}.customdata"
+        ));
 
         return $filters;
     }
