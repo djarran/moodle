@@ -21,7 +21,7 @@ namespace core_admin\reportbuilder\datasource;
 use core\task\database_logger;
 use core_reportbuilder_generator;
 use core_reportbuilder\local\filters\{date, duration, number, select, text};
-use core_reportbuilder\task\send_schedules;
+use core_reportbuilder\task\{send_schedule, send_schedules};
 use core_reportbuilder\tests\core_reportbuilder_testcase;
 
 /**
@@ -68,6 +68,8 @@ final class task_logs_test extends core_reportbuilder_testcase {
      * Test datasource columns that aren't added by default
      */
     public function test_datasource_non_default_columns(): void {
+        global $DB;
+
         $this->resetAfterTest();
 
         $this->generate_task_log_data(true, 3, 2, 1654038000, 1654038060, 'hi', 'core_reportbuilder', 'test', 43);
@@ -84,6 +86,8 @@ final class task_logs_test extends core_reportbuilder_testcase {
         $generator->create_column(['reportid' => $report->get('id'), 'uniqueidentifier' => 'task_log:database']);
         $generator->create_column(['reportid' => $report->get('id'), 'uniqueidentifier' => 'task_log:dbreads']);
         $generator->create_column(['reportid' => $report->get('id'), 'uniqueidentifier' => 'task_log:dbwrites']);
+        $generator->create_column(['reportid' => $report->get('id'), 'uniqueidentifier' => 'task_log:id']);
+        $generator->create_column(['reportid' => $report->get('id'), 'uniqueidentifier' => 'task_log:customdata']);
 
         $content = $this->get_custom_report_content($report->get('id'));
         $this->assertCount(1, $content);
@@ -97,7 +101,45 @@ final class task_logs_test extends core_reportbuilder_testcase {
             '<div>3 reads</div><div>2 writes</div>',
             '3',
             '2',
+            $DB->get_field('task_log', 'id', [], MUST_EXIST),
+            '',
         ], array_values($content[0]));
+    }
+
+    /**
+     * Test the custom data column for an ad hoc task.
+     */
+    public function test_datasource_customdata_column(): void {
+        $this->resetAfterTest();
+
+        $this->generate_task_log_data(
+            success: true,
+            dbreads: 3,
+            dbwrites: 2,
+            timestart: 1654038000,
+            timeend: 1654038060,
+            customdata: ['message' => '<hello>'],
+        );
+
+        /** @var core_reportbuilder_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('core_reportbuilder');
+        $report = $generator->create_report([
+            'name' => 'Tasks',
+            'source' => task_logs::class,
+            'default' => 0,
+        ]);
+        $generator->create_column([
+            'reportid' => $report->get('id'),
+            'uniqueidentifier' => 'task_log:customdata',
+        ]);
+
+        $contents = $this->get_custom_report_content($report->get('id'));
+        $this->assertCount(1, $contents);
+        $this->assertEquals(
+            '<pre class="task-custom-data m-0"><small>' . "{\n    &quot;message&quot;: &quot;&lt;hello&gt;&quot;\n}"
+                . '</small></pre>',
+            reset($contents[0]),
+        );
     }
 
     /**
@@ -185,6 +227,14 @@ final class task_logs_test extends core_reportbuilder_testcase {
                 'task_log:dbwrites_operator' => number::GREATER_THAN,
                 'task_log:dbwrites_value1' => 4,
             ], false],
+            'Filter custom data' => ['task_log:customdata', [
+                'task_log:customdata_operator' => text::CONTAINS,
+                'task_log:customdata_value' => 'hello',
+            ], true, ['message' => str_repeat('x', 256) . 'hello']],
+            'Filter custom data (no match)' => ['task_log:customdata', [
+                'task_log:customdata_operator' => text::CONTAINS,
+                'task_log:customdata_value' => 'goodbye',
+            ], false, ['message' => str_repeat('x', 256) . 'hello']],
         ];
     }
 
@@ -194,16 +244,29 @@ final class task_logs_test extends core_reportbuilder_testcase {
      * @param string $filtername
      * @param array $filtervalues
      * @param bool $expectmatch
+     * @param array|null $customdata Custom data for an ad hoc task, or null for a scheduled task
      */
     #[\PHPUnit\Framework\Attributes\DataProvider('datasource_filters_provider')]
     public function test_datasource_filters(
         string $filtername,
         array $filtervalues,
-        bool $expectmatch
+        bool $expectmatch,
+        ?array $customdata = null,
     ): void {
         $this->resetAfterTest();
 
-        $this->generate_task_log_data(true, 3, 2, 1654038000, 1654038060, 'hi', 'core_reportbuilder', 'test', 43);
+        $this->generate_task_log_data(
+            success: true,
+            dbreads: 3,
+            dbwrites: 2,
+            timestart: 1654038000,
+            timeend: 1654038060,
+            logoutput: 'hi',
+            component: 'core_reportbuilder',
+            hostname: 'test',
+            pid: 43,
+            customdata: $customdata,
+        );
 
         /** @var core_reportbuilder_generator $generator */
         $generator = $this->getDataGenerator()->get_plugin_generator('core_reportbuilder');
@@ -222,6 +285,38 @@ final class task_logs_test extends core_reportbuilder_testcase {
         } else {
             $this->assertEmpty($content);
         }
+    }
+
+    /**
+     * Test filtering by task log ID.
+     */
+    public function test_datasource_task_id_filter(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->generate_task_log_data(true, 3, 2, 1654038000, 1654038060);
+        $this->generate_task_log_data(true, 3, 2, 1654038100, 1654038160);
+        $taskid = $DB->get_field_sql('SELECT MIN(id) FROM {task_log}');
+
+        /** @var core_reportbuilder_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('core_reportbuilder');
+        $report = $generator->create_report(['name' => 'Tasks', 'source' => task_logs::class, 'default' => 0]);
+        $generator->create_column(['reportid' => $report->get('id'), 'uniqueidentifier' => 'task_log:id']);
+        $generator->create_filter(['reportid' => $report->get('id'), 'uniqueidentifier' => 'task_log:id']);
+
+        $content = $this->get_custom_report_content($report->get('id'), 0, [
+            'task_log:id_operator' => number::EQUAL_TO,
+            'task_log:id_value1' => $taskid,
+        ]);
+        $this->assertCount(1, $content);
+        $this->assertEquals($taskid, reset($content[0]));
+
+        $content = $this->get_custom_report_content(
+            $report->get('id'),
+            0,
+            ['task_log:id_operator' => number::LESS_THAN, 'task_log:id_value1' => $taskid]
+        );
+        $this->assertEmpty($content);
     }
 
     /**
@@ -255,6 +350,7 @@ final class task_logs_test extends core_reportbuilder_testcase {
      * @param string $component
      * @param string $hostname
      * @param int $pid
+     * @param array|null $customdata
      */
     private function generate_task_log_data(
         bool $success,
@@ -265,13 +361,19 @@ final class task_logs_test extends core_reportbuilder_testcase {
         string $logoutput = 'hello',
         string $component = 'moodle',
         string $hostname = 'phpunit',
-        int $pid = 42
+        int $pid = 42,
+        ?array $customdata = null,
     ): void {
 
         $logpath = make_request_directory() . '/log.txt';
         file_put_contents($logpath, $logoutput);
 
-        $task = new send_schedules();
+        if ($customdata === null) {
+            $task = new send_schedules();
+        } else {
+            $task = new send_schedule();
+            $task->set_custom_data($customdata);
+        }
         $task->set_component($component);
         $task->set_hostname($hostname);
         $task->set_pid($pid);
